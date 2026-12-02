@@ -76,6 +76,10 @@
     <h4>Wipe</h4><div id="wipeSliders"></div>
     <h4>Droplets</h4><div id="dropSliders"></div>
     <div class="btns"><button id="reset">Reset fog</button><button id="copy">Copy settings</button></div>
+    <h4>Keep your changes</h4>
+    <div class="status" id="saveNote">Changes are saved in this browser automatically.</div>
+    <div class="row"><label style="justify-content:flex-start;gap:6px"><input type="checkbox" id="keepPanel"> Include this panel in the download</label></div>
+    <div class="btns"><button id="download">Download index.html</button><button id="clearSaved">Clear saved</button></div>
   </div>
 </div>
 
@@ -386,10 +390,34 @@
   }
   document.querySelectorAll(".condensation").forEach(initCondensation);
 })();
+</script>
 
+<!-- ===== DEMO PANEL SCRIPT (delete for production) ======================= -->
+<script>
 /* ===== DEMO PANEL SCRIPT (delete for production) ========================= */
 (function () {
   var root = document.getElementById("cond"), api = root._condensation, cfg = api.cfg;
+
+  // Remember settings (and the chosen image) in THIS browser, so a refresh keeps them.
+  // Visitors on other devices only see what is baked into the file: use "Download index.html".
+  var KEY = "condensation:v1", imgLabel = "", saved = null, saveTimer;
+  try { saved = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+  if (saved && saved.cfg) {
+    Object.keys(saved.cfg).forEach(function (k) { if (k in cfg && k !== "image") cfg[k] = saved.cfg[k]; });
+    imgLabel = saved.label || "";
+  }
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () {
+      var note = document.getElementById("saveNote");
+      try {
+        localStorage.setItem(KEY, JSON.stringify({ cfg: cfg, label: imgLabel }));
+        note.textContent = "Saved in this browser. Download index.html to make it permanent for everyone.";
+      } catch (e) {
+        note.textContent = "Couldn't save in this browser (image too large?). Use Download index.html.";
+      }
+    }, 300);
+  }
   // [key, label, min, max, step, what to redo on change, container]
   //   "fog"   = rebuild everything (resets the fog)
   //   "drops" = regenerate the static droplets only
@@ -418,13 +446,14 @@
     input.addEventListener("input", function () {
       cfg[s[0]] = +input.value; out.textContent = input.value;
       if (s[5]) schedule(s[5]);
+      save();
     });
     document.getElementById(s[6]).appendChild(row);
   });
 
   var color = document.getElementById("fogColor");
   color.value = cfg.fogColor;
-  color.addEventListener("input", function () { cfg.fogColor = color.value; schedule("fog"); });
+  color.addEventListener("input", function () { cfg.fogColor = color.value; schedule("fog"); save(); });
 
   document.getElementById("reset").onclick = api.resetFog;
   document.getElementById("toggle").onclick = function () {
@@ -434,18 +463,40 @@
 
   // Background image: upload, URL, drag-and-drop onto the glass, or back to default
   var status = document.getElementById("imgStatus"), fileIn = document.getElementById("imgFile"),
-      urlIn = document.getElementById("imgUrl"), blobUrl = null;
+      urlIn = document.getElementById("imgUrl");
   status.textContent = cfg.image || "Default scene";
   function apply(src, label) {
     status.textContent = "Loading…";
-    api.setImage(src, function (ok) { status.textContent = ok ? label : "Couldn't load that image"; });
+    api.setImage(src, function (ok) {
+      status.textContent = ok ? label : "Couldn't load that image";
+      if (ok) { imgLabel = label; save(); }
+    });
+  }
+  // Uploaded images are shrunk (max 2400px) and stored as a data URL, so they can be
+  // saved in the browser and embedded in the downloaded file.
+  function fileToDataUrl(f, cb) {
+    var fr = new FileReader();
+    fr.onerror = function () { cb(null); };
+    fr.onload = function () {
+      var im = new Image();
+      im.onerror = function () { cb(null); };
+      im.onload = function () {
+        var sc = Math.min(1, 2400 / Math.max(im.width, im.height)), c = document.createElement("canvas");
+        c.width = Math.round(im.width * sc); c.height = Math.round(im.height * sc);
+        var x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height);
+        x.drawImage(im, 0, 0, c.width, c.height);
+        cb(c.toDataURL("image/jpeg", 0.9));
+      };
+      im.src = fr.result;
+    };
+    fr.readAsDataURL(f);
   }
   function useFile(f) {
     if (!f || !/^image\//.test(f.type)) { status.textContent = "That isn't an image file"; return; }
-    var u = URL.createObjectURL(f);
-    apply(u, f.name);
-    if (blobUrl) URL.revokeObjectURL(blobUrl);
-    blobUrl = u;
+    status.textContent = "Loading…";
+    fileToDataUrl(f, function (u) {
+      if (u) apply(u, f.name); else status.textContent = "Couldn't read that image";
+    });
   }
   document.getElementById("imgPick").onclick = function () { fileIn.click(); };
   fileIn.onchange = function () { useFile(fileIn.files[0]); fileIn.value = ""; };
@@ -455,10 +506,46 @@
   });
   root.addEventListener("dragover", function (e) { e.preventDefault(); });
   root.addEventListener("drop", function (e) { e.preventDefault(); useFile(e.dataTransfer.files[0]); });
+  if (saved && saved.cfg) apply(saved.cfg.image || "", imgLabel || (saved.cfg.image ? "Saved image" : "Default scene"));
+
+  document.getElementById("clearSaved").onclick = function () {
+    try { localStorage.removeItem(KEY); } catch (e) {}
+    document.getElementById("saveNote").textContent = "Cleared. Reload to return to the settings written in the file.";
+  };
+
+  // Download a copy of this page with the current settings (and image) baked in.
+  document.getElementById("download").onclick = function () {
+    var keepPanel = document.getElementById("keepPanel").checked;
+    var doc = new DOMParser().parseFromString("<!DOCTYPE html>\n" + document.documentElement.outerHTML, "text/html");
+    var c = doc.getElementById("cond");
+    c.innerHTML = "";                                   // drop the live canvases
+    var attrs = {
+      "data-image": cfg.image, "data-brush": cfg.brush, "data-blur": cfg.blur, "data-fog-color": cfg.fogColor,
+      "data-fog-opacity": cfg.fogOpacity, "data-regrow": cfg.regrow, "data-drops": cfg.drops,
+      "data-drop-size": cfg.dropSize, "data-drips": cfg.drips, "data-trickle": cfg.trickle
+    };
+    Object.keys(attrs).forEach(function (k) { c.setAttribute(k, attrs[k]); });
+    if (keepPanel) {
+      ["fogSliders", "wipeSliders", "dropSliders"].forEach(function (id) { doc.getElementById(id).innerHTML = ""; });
+      var pn = doc.getElementById("panel"); pn.classList.remove("min");
+      doc.getElementById("toggle").textContent = "Hide";
+      doc.getElementById("imgStatus").textContent = ""; doc.getElementById("keepPanel").removeAttribute("checked");
+    } else {
+      doc.getElementById("panel").remove();
+      [].forEach.call(doc.querySelectorAll("script"), function (sc) {
+        if (sc.textContent.indexOf("DEMO PANEL SCRIPT") !== -1) sc.remove();
+      });
+    }
+    var blob = new Blob(["<!DOCTYPE html>\n" + doc.documentElement.outerHTML], { type: "text/html" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "index.html";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  };
 
   document.getElementById("copy").onclick = function () {
     var attrs = {
-      "data-image": cfg.image.indexOf("blob:") === 0 ? "your-image.jpg" : cfg.image,
+      "data-image": /^(blob|data):/.test(cfg.image) ? "your-image.jpg" : cfg.image,
       "data-brush": cfg.brush, "data-blur": cfg.blur, "data-fog-color": cfg.fogColor,
       "data-fog-opacity": cfg.fogOpacity, "data-regrow": cfg.regrow, "data-drops": cfg.drops,
       "data-drop-size": cfg.dropSize, "data-drips": cfg.drips, "data-trickle": cfg.trickle
