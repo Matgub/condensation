@@ -63,8 +63,8 @@
      data-regrow="8" data-drops="1500" data-drop-size="1" data-drips="6" data-trickle="0.5"></div>
 
 <!-- ===== DEMO PANEL MARKUP (delete for production) ======================= -->
-<div class="panel" id="panel">
-  <header><span>Condensation</span><button id="toggle">Hide</button></header>
+<div class="panel min" id="panel">
+  <header><span>Condensation</span><button id="toggle">Show</button></header>
   <div class="body">
     <h4>Background</h4>
     <div class="btns"><button id="imgPick">Upload image</button><button id="imgDefault">Default scene</button></div>
@@ -400,11 +400,17 @@
 
   // Remember settings (and the chosen image) in THIS browser, so a refresh keeps them.
   // Visitors on other devices only see what is baked into the file: use "Download index.html".
-  var KEY = "condensation:v1", imgLabel = "", saved = null, saveTimer;
+  var KEY = "condensation:v1", imgLabel = "", saved = null, saveTimer, fileCfg = JSON.stringify(cfg);
   try { saved = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
   if (saved && saved.cfg) {
     Object.keys(saved.cfg).forEach(function (k) { if (k in cfg && k !== "image") cfg[k] = saved.cfg[k]; });
     imgLabel = saved.label || "";
+  }
+  // Tells you whether other devices will see what you see
+  function updateNote() {
+    document.getElementById("saveNote").textContent = JSON.stringify(cfg) === fileCfg
+      ? "These settings match the file, so anyone opening the file sees them."
+      : "NOT PUBLISHED: saved in this browser only. Other devices still see the file's version. Click Download index.html and upload it to GitHub to publish this.";
   }
   function save() {
     clearTimeout(saveTimer);
@@ -412,7 +418,7 @@
       var note = document.getElementById("saveNote");
       try {
         localStorage.setItem(KEY, JSON.stringify({ cfg: cfg, label: imgLabel }));
-        note.textContent = "Saved in this browser. Download index.html to make it permanent for everyone.";
+        updateNote();
       } catch (e) {
         note.textContent = "Couldn't save in this browser (image too large?). Use Download index.html.";
       }
@@ -507,6 +513,7 @@
   root.addEventListener("dragover", function (e) { e.preventDefault(); });
   root.addEventListener("drop", function (e) { e.preventDefault(); useFile(e.dataTransfer.files[0]); });
   if (saved && saved.cfg) apply(saved.cfg.image || "", imgLabel || (saved.cfg.image ? "Saved image" : "Default scene"));
+  updateNote();
 
   document.getElementById("clearSaved").onclick = function () {
     try { localStorage.removeItem(KEY); } catch (e) {}
@@ -527,8 +534,8 @@
     Object.keys(attrs).forEach(function (k) { c.setAttribute(k, attrs[k]); });
     if (keepPanel) {
       ["fogSliders", "wipeSliders", "dropSliders"].forEach(function (id) { doc.getElementById(id).innerHTML = ""; });
-      var pn = doc.getElementById("panel"); pn.classList.remove("min");
-      doc.getElementById("toggle").textContent = "Hide";
+      var pn = doc.getElementById("panel"); pn.classList.add("min");
+      doc.getElementById("toggle").textContent = "Show";
       doc.getElementById("imgStatus").textContent = ""; doc.getElementById("keepPanel").removeAttribute("checked");
     } else {
       doc.getElementById("panel").remove();
@@ -541,6 +548,9 @@
     a.href = URL.createObjectURL(blob); a.download = "index.html";
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    document.getElementById("saveNote").textContent = "Downloaded index.html with these settings" +
+      (cfg.image ? "" : " (note: no custom image is set)") +
+      ". Upload it to GitHub, replacing the old index.html, to publish.";
   };
 
   document.getElementById("copy").onclick = function () {
