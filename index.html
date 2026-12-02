@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Condensation – fogged glass wipe effect</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+
+  /* ===== COMPONENT CSS (keep) ============================================
+     Size it however you like (width/height/aspect-ratio/border-radius).
+  ======================================================================== */
+  .condensation {
+    position: relative; width: 100%; height: 100%;
+    overflow: hidden; touch-action: none; cursor: crosshair; user-select: none;
+  }
+  .condensation canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+  /* ===== DEMO PANEL CSS (delete for production) ========================= */
+  .panel {
+    position: fixed; top: 12px; right: 12px; width: 250px; max-height: calc(100% - 24px);
+    overflow: auto; box-sizing: border-box; padding: 12px 14px; border-radius: 14px;
+    background: rgba(15,18,22,.72); color: #eee; font-size: 12px;
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,.12); z-index: 10;
+  }
+  .panel.min .body { display: none; }
+  .panel header { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 13px; }
+  .panel button { font: inherit; color: #fff; background: rgba(255,255,255,.14); border: 0; border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+  .panel button:hover { background: rgba(255,255,255,.24); }
+  .panel .row { margin-top: 10px; }
+  .panel .row label { display: flex; justify-content: space-between; margin-bottom: 3px; color: #bbb; }
+  .panel .row label b { color: #fff; font-weight: 500; }
+  .panel input[type=range] { width: 100%; accent-color: #7cc4e4; }
+  .panel input[type=color] { width: 100%; height: 26px; border: 0; padding: 0; background: none; }
+  .panel input[type=text] { width: 100%; box-sizing: border-box; font: inherit; color: #fff; background: rgba(255,255,255,.1);
+    border: 1px solid rgba(255,255,255,.15); border-radius: 8px; padding: 6px 8px; }
+  .panel input[type=text]::placeholder { color: #8a929a; }
+  .panel .status { margin-top: 6px; color: #8a929a; word-break: break-all; }
+  .panel .btns { display: flex; gap: 6px; margin-top: 10px; }
+  .panel .btns button { flex: 1; }
+  .panel h4 { margin: 14px 0 0; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #8a929a; }
+</style>
+</head>
+<body>
+
+<!--
+  COMPONENT MARKUP. All options are optional data- attributes:
+  data-image         URL of image to reveal (empty = built-in gradient scene)
+  data-brush         wipe radius in px                             default 60
+  data-blur          fog blurriness (higher = foggier)             default 24
+  data-fog-color     fog tint color                                default #ffffff
+  data-fog-opacity   0-1 tint strength                             default 0.35
+  data-regrow        seconds for fog to return, 0 = never          default 8
+  data-drops         static droplets per megapixel of glass        default 1500
+  data-drop-size     droplet size multiplier                       default 1
+  data-drips         how many droplets run down the glass at once  default 6
+  data-trickle       0-1, how fast the running droplets move       default 0.5
+-->
+<div class="condensation" id="cond"
+     data-image=""
+     data-brush="60" data-blur="24" data-fog-color="#ffffff" data-fog-opacity="0.35"
+     data-regrow="8" data-drops="1500" data-drop-size="1" data-drips="6" data-trickle="0.5"></div>
+
+<!-- ===== DEMO PANEL MARKUP (delete for production) ======================= -->
+<div class="panel" id="panel">
+  <header><span>Condensation</span><button id="toggle">Hide</button></header>
+  <div class="body">
+    <h4>Background</h4>
+    <div class="btns"><button id="imgPick">Upload image</button><button id="imgDefault">Default scene</button></div>
+    <input type="file" id="imgFile" accept="image/*" hidden>
+    <div class="row"><input type="text" id="imgUrl" placeholder="…or paste an image URL, press Enter"></div>
+    <div class="status" id="imgStatus"></div>
+    <h4>Fog</h4><div id="fogSliders"></div>
+    <div class="row"><label>Fog color</label><input type="color" id="fogColor"></div>
+    <h4>Wipe</h4><div id="wipeSliders"></div>
+    <h4>Droplets</h4><div id="dropSliders"></div>
+    <div class="btns"><button id="reset">Reset fog</button><button id="copy">Copy settings</button></div>
+  </div>
+</div>
+
+<script>
+/* ===== COMPONENT SCRIPT (keep) =========================================== */
+(function () {
+  var TAU = 6.2832;
+
+  function initCondensation(root) {
+    var d = root.dataset;
+    var num = function (v, def) { return v !== undefined && v !== "" ? +v : def; };
+    var cfg = {
+      image: d.image || "",
+      brush: num(d.brush, 60), blur: num(d.blur, 24),
+      fogColor: d.fogColor || "#ffffff", fogOpacity: num(d.fogOpacity, 0.35),
+      regrow: num(d.regrow, 8),
+      drops: num(d.drops, 1500), dropSize: num(d.dropSize, 1),
+      drips: num(d.drips, 6), trickle: num(d.trickle, 0.5)
+    };
+
+    // Layers, bottom to top: sharp image, fog, static droplets, running droplet heads
+    var bg = document.createElement("canvas"), fog = document.createElement("canvas"),
+        sc = document.createElement("canvas"), rim = document.createElement("canvas");
+    [bg, fog, sc, rim].forEach(function (c) { root.appendChild(c); });
+    var bgCtx = bg.getContext("2d"), fogCtx = fog.getContext("2d"),
+        sCtx = sc.getContext("2d"), rimCtx = rim.getContext("2d");
+    var fogSrc = document.createElement("canvas");
+    var img = null, W = 1, H = 1, dpr = 1;
+    var statics = [], drips = [], dirty = false, lastStaticDraw = 0, nextDrip = 0, refillAcc = 0;
+    var rnd = function (a, b) { return a + Math.random() * (b - a); };
+    var clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
+
+    function drawScene(ctx, w, h) {
+      if (img) {
+        var s = Math.max(w / img.width, h / img.height), iw = img.width * s, ih = img.height * s;
+        ctx.drawImage(img, (w - iw) / 2, (h - ih) / 2, iw, ih);
+        return;
+      }
+      var g = ctx.createLinearGradient(0, 0, w, h);
+      g.addColorStop(0, "#0f2027"); g.addColorStop(0.5, "#2c7a8c"); g.addColorStop(1, "#f6a35c");
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      ctx.beginPath(); ctx.arc(w * 0.7, h * 0.35, Math.min(w, h) * 0.12, 0, TAU); ctx.fill();
+      ctx.fillStyle = "#0b1d26"; ctx.beginPath();
+      ctx.moveTo(0, h); ctx.lineTo(0, h * .75); ctx.lineTo(w * .25, h * .55); ctx.lineTo(w * .5, h * .8);
+      ctx.lineTo(w * .8, h * .6); ctx.lineTo(w, h * .78); ctx.lineTo(w, h); ctx.fill();
+    }
+
+    /* ---------- static droplets: many tiny, slightly oval beads ---------- */
+    function staticTarget() { return Math.min(8000, Math.round(cfg.drops * W * H / 1e6)); }
+
+    function makeStatic() {
+      var u = Math.random(), r = (0.7 + u * u * u * 3.6) * cfg.dropSize;   // mostly tiny, a few larger
+      return {
+        x: rnd(0, W),
+        y: H * Math.pow(Math.random(), 0.75),            // slightly denser toward the bottom
+        rx: r * rnd(0.75, 1.05), ry: r * rnd(1.0, 1.5),  // a little taller than wide
+        rot: rnd(-0.35, 0.35)
+      };
+    }
+
+    function regenStatics() {
+      statics = [];
+      for (var i = 0, n = staticTarget(); i < n; i++) statics.push(makeStatic());
+      dirty = true;
+    }
+
+    // Draws every static droplet in one go: sharp image inside each bead, thin rim, tiny highlight.
+    function drawStatics() {
+      var w = sc.width, h = sc.height, i, s;
+      sCtx.setTransform(1, 0, 0, 1, 0, 0);
+      sCtx.globalCompositeOperation = "source-over";
+      sCtx.clearRect(0, 0, w, h);
+      if (!statics.length) return;
+      sCtx.fillStyle = "#000";
+      sCtx.beginPath();
+      for (i = 0; i < statics.length; i++) {
+        s = statics[i];
+        sCtx.moveTo((s.x + s.rx) * dpr, s.y * dpr);
+        sCtx.ellipse(s.x * dpr, s.y * dpr, s.rx * dpr, s.ry * dpr, s.rot, 0, TAU);
+      }
+      sCtx.fill();
+      sCtx.globalCompositeOperation = "source-in";
+      sCtx.drawImage(bg, 0, 0);
+      sCtx.globalCompositeOperation = "source-over";
+      sCtx.strokeStyle = "rgba(30,45,60,.38)";
+      sCtx.lineWidth = Math.max(1, dpr * 0.8);
+      sCtx.beginPath();
+      for (i = 0; i < statics.length; i++) {
+        s = statics[i];
+        sCtx.moveTo((s.x + s.rx) * dpr, s.y * dpr);
+        sCtx.ellipse(s.x * dpr, s.y * dpr, s.rx * dpr, s.ry * dpr, s.rot, 0, TAU);
+      }
+      sCtx.stroke();
+      sCtx.fillStyle = "rgba(255,255,255,.85)";
+      for (i = 0; i < statics.length; i++) {
+        s = statics[i];
+        if (s.rx > 1.8) sCtx.fillRect((s.x - s.rx * 0.45) * dpr, (s.y - s.ry * 0.45) * dpr, Math.max(1, dpr), Math.max(1, dpr));
+      }
+    }
+
+    /* ---------- running droplets: small head, long thin wavy trail ---------- */
+    function spawnDrip() {
+      var r0 = rnd(2.2, 3.8) * cfg.dropSize;
+      drips.push({
+        x: rnd(0, W), y: rnd(-5, H * 0.45), r: r0, r0: r0, tr: r0,
+        vy: rnd(18, 50) * (0.4 + cfg.trickle), vx: 0, vxT: 0, ease: 3, zt: rnd(0.1, 0.6),
+        pause: 0, lx: null, ly: null, dist: 0, len: rnd(0.35, 1.2) * H
+      });
+    }
+
+    /* ---------- build / reset ---------- */
+    function build() {
+      var r = root.getBoundingClientRect();
+      W = Math.max(1, Math.round(r.width)); H = Math.max(1, Math.round(r.height));
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      [bg, fog, sc, rim, fogSrc].forEach(function (c) { c.width = W * dpr; c.height = H * dpr; });
+
+      bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawScene(bgCtx, W, H);
+
+      // Blur by shrinking then enlarging (works in every browser)
+      var f = Math.max(1, cfg.blur), tiny = document.createElement("canvas");
+      tiny.width = Math.max(2, Math.round(W / f)); tiny.height = Math.max(2, Math.round(H / f));
+      tiny.getContext("2d").drawImage(bg, 0, 0, tiny.width, tiny.height);
+      var s = fogSrc.getContext("2d");
+      s.imageSmoothingQuality = "high";
+      s.drawImage(tiny, 0, 0, fogSrc.width, fogSrc.height);
+      s.globalAlpha = cfg.fogOpacity; s.fillStyle = cfg.fogColor;
+      s.fillRect(0, 0, fogSrc.width, fogSrc.height); s.globalAlpha = 1;
+
+      resetFog();
+      drips = []; nextDrip = 0;
+      regenStatics();
+    }
+
+    function resetFog() {
+      fogCtx.globalCompositeOperation = "source-over";
+      fogCtx.clearRect(0, 0, fog.width, fog.height);
+      fogCtx.drawImage(fogSrc, 0, 0);
+    }
+
+    // Soft eraser stamp, used by both the brush and droplet trails so they refog identically.
+    // a = strength at the centre (0.9 = brush, lower = partly clears, like a thin trail)
+    function softStamp(x, y, rad, a) {
+      var px = x * dpr, py = y * dpr, r = rad * dpr;
+      var g = fogCtx.createRadialGradient(px, py, 0, px, py, r);
+      g.addColorStop(0, "rgba(0,0,0," + a + ")");
+      g.addColorStop(0.6, "rgba(0,0,0," + (a * 0.55) + ")");
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      fogCtx.fillStyle = g; fogCtx.fillRect(px - r, py - r, r * 2, r * 2);
+    }
+
+    function segDist(px, py, x0, y0, x1, y1) {
+      var dx = x1 - x0, dy = y1 - y0, l = dx * dx + dy * dy;
+      var t = l ? clamp(((px - x0) * dx + (py - y0) * dy) / l, 0, 1) : 0;
+      return Math.hypot(px - (x0 + dx * t), py - (y0 + dy * t));
+    }
+
+    function wipe(x0, y0, x1, y1) {
+      var rad = cfg.brush, dist = Math.hypot(x1 - x0, y1 - y0);
+      var n = Math.max(1, Math.ceil(dist / Math.max(1, rad / 4)));
+      fogCtx.globalCompositeOperation = "destination-out";
+      for (var i = 0; i <= n; i++) softStamp(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, rad, 0.9);
+      fogCtx.globalCompositeOperation = "source-over";
+
+      // Wiping the glass also wipes away droplets under the brush
+      var rr = rad * 0.7, minx = Math.min(x0, x1) - rr, maxx = Math.max(x0, x1) + rr,
+          miny = Math.min(y0, y1) - rr, maxy = Math.max(y0, y1) + rr, keep = [], s;
+      for (var j = 0; j < statics.length; j++) {
+        s = statics[j];
+        if (s.x < minx || s.x > maxx || s.y < miny || s.y > maxy || segDist(s.x, s.y, x0, y0, x1, y1) >= rr) keep.push(s);
+      }
+      if (keep.length !== statics.length) { statics = keep; dirty = true; }
+      drips = drips.filter(function (p) { return segDist(p.x, p.y, x0, y0, x1, y1) >= rr; });
+    }
+
+    var last = null;
+    function pos(e) { var r = root.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+    root.addEventListener("pointermove", function (e) { var p = pos(e), f = last || p; wipe(f.x, f.y, p.x, p.y); last = p; });
+    root.addEventListener("pointerdown", function (e) { root.setPointerCapture(e.pointerId); last = pos(e); wipe(last.x, last.y, last.x, last.y); });
+    root.addEventListener("pointerleave", function () { last = null; });
+    root.addEventListener("pointerup", function () { last = null; });
+
+    /* ---------- main loop ---------- */
+    var prev = performance.now(), regAcc = 0;
+    function frame(now) {
+      var dt = Math.min(0.05, (now - prev) / 1000); prev = now;
+      var i, j, p, q;
+
+      // fog creeps back (batched: tiny per-frame alphas get lost to 8-bit rounding)
+      if (cfg.regrow > 0) {
+        regAcc += dt / cfg.regrow * 4;
+        if (regAcc >= 0.05) {
+          fogCtx.globalAlpha = Math.min(0.5, regAcc);
+          fogCtx.drawImage(fogSrc, 0, 0);
+          fogCtx.globalAlpha = 1; regAcc = 0;
+        }
+      }
+
+      // static droplets slowly re-form on the glass (only if fog returns)
+      var target = staticTarget();
+      if (statics.length > target) { statics.length = target; dirty = true; }
+      else if (cfg.regrow > 0 && statics.length < target) {
+        refillAcc += target / (cfg.regrow * 1.5) * dt;
+        var add = Math.floor(refillAcc);
+        if (add > 0) { refillAcc -= add; for (j = 0; j < add && statics.length < target; j++) statics.push(makeStatic()); dirty = true; }
+      }
+
+      // start new running droplets
+      if (drips.length < cfg.drips && now > nextDrip) { spawnDrip(); nextDrip = now + rnd(400, 1800); }
+      while (drips.length > cfg.drips) drips.shift();
+
+      fogCtx.globalCompositeOperation = "destination-out";
+      fogCtx.fillStyle = "#000";
+      for (i = drips.length - 1; i >= 0; i--) {
+        p = drips[i];
+        // gentle, random sway; size drifts a little; occasional stick-and-go
+        p.zt -= dt;
+        if (p.zt <= 0) {
+          p.vxT = rnd(-1, 1) * 0.3 * p.vy;
+          p.ease = rnd(1.5, 4); p.zt = rnd(0.4, 2.0);
+          p.tr = clamp(p.r0 * rnd(0.75, 1.3), p.r0 * 0.6, p.r0 * 1.5);
+          p.pause = Math.random() < 0.2 ? rnd(0.15, 0.5) : 0;
+        }
+        p.vx += (p.vxT - p.vx) * Math.min(1, dt * p.ease);
+        p.r += (p.tr - p.r) * Math.min(1, dt * 2);
+        var sp = p.pause > 0 ? (p.pause -= dt, 0.05) : 0.6 + 0.4 * (p.r / p.r0);
+        var ox = p.x, oy = p.y;
+        p.x += p.vx * dt; p.y += p.vy * sp * dt; p.dist += Math.hypot(p.x - ox, p.y - oy);
+
+        // swallow static beads it runs into, and swell a little
+        for (j = statics.length - 1; j >= 0; j--) {
+          q = statics[j];
+          if (Math.abs(q.y - p.y) < p.r * 2 + q.ry && Math.abs(q.x - p.x) < p.r * 2 + q.ry &&
+              Math.hypot(q.x - p.x, q.y - p.y) < p.r * 1.5 + q.ry) {
+            p.r = Math.min(p.r0 * 1.5, p.r + Math.max(q.rx, q.ry) * 0.12); p.tr = Math.max(p.tr, p.r * 0.95);
+            statics[j] = statics[statics.length - 1]; statics.pop(); dirty = true;
+          }
+        }
+
+        // thin trail: soft partial erase, stamped at a fixed spacing
+        if (p.lx === null) { p.lx = p.x; p.ly = p.y; }
+        var sd = Math.max(1, p.r0 * 0.5), dx = p.x - p.lx, dy = p.y - p.ly, dd = Math.hypot(dx, dy);
+        if (dd >= sd) {
+          var m = Math.floor(dd / sd);
+          for (var k = 1; k <= m; k++) softStamp(p.lx + dx * k / m, p.ly + dy * k / m, p.r * 1.6, 0.25);
+          p.lx = p.x; p.ly = p.y;
+        }
+
+        // head: small clear oval
+        fogCtx.beginPath();
+        fogCtx.ellipse(p.x * dpr, p.y * dpr, p.r * 0.9 * dpr, p.r * 1.35 * dpr, 0, 0, TAU);
+        fogCtx.fill();
+
+        // run ends at the bottom, or it stops part-way and stays as a bead
+        if (p.y > H + 10) drips.splice(i, 1);
+        else if (p.dist > p.len) {
+          statics.push({ x: p.x, y: p.y, rx: p.r * 0.9, ry: p.r * 1.3, rot: 0 }); dirty = true;
+          drips.splice(i, 1);
+        }
+      }
+      fogCtx.globalCompositeOperation = "source-over";
+
+      if (dirty && now - lastStaticDraw > 60) { drawStatics(); dirty = false; lastStaticDraw = now; }
+
+      // glassy rim + highlight on the running droplet heads
+      rimCtx.clearRect(0, 0, rim.width, rim.height);
+      rimCtx.lineWidth = Math.max(1, dpr);
+      for (i = 0; i < drips.length; i++) {
+        p = drips[i];
+        var x = p.x * dpr, y = p.y * dpr, rx = p.r * 0.9 * dpr, ry = p.r * 1.35 * dpr;
+        rimCtx.strokeStyle = "rgba(30,45,60,.4)";
+        rimCtx.beginPath(); rimCtx.ellipse(x, y, rx, ry, 0, -0.4, 2.2); rimCtx.stroke();
+        rimCtx.strokeStyle = "rgba(255,255,255,.75)";
+        rimCtx.beginPath(); rimCtx.ellipse(x, y, rx, ry, 0, 2.7, 5.4); rimCtx.stroke();
+        rimCtx.fillStyle = "rgba(255,255,255,.85)";
+        rimCtx.fillRect(x - rx * 0.4, y - ry * 0.45, Math.max(1, dpr), Math.max(1, dpr));
+      }
+      requestAnimationFrame(frame);
+    }
+
+    if (window.ResizeObserver) {
+      var t; new ResizeObserver(function () { clearTimeout(t); t = setTimeout(build, 120); }).observe(root);
+    }
+
+    // Swap the background image at any time. src = "" returns to the built-in scene.
+    // done(true/false) is called when loading finishes or fails.
+    var loadId = 0;
+    function setImage(src, done) {
+      var id = ++loadId;
+      if (!src) { cfg.image = ""; img = null; build(); if (done) done(true); return; }
+      var im = new Image();
+      im.onload = function () { if (id !== loadId) return; cfg.image = src; img = im; build(); if (done) done(true); };
+      im.onerror = function () {
+        if (id !== loadId) return;
+        console.warn("Condensation: image failed to load.");
+        if (!img) { cfg.image = ""; build(); }
+        if (done) done(false);
+      };
+      im.src = src;
+    }
+    setImage(cfg.image);
+    requestAnimationFrame(frame);
+
+    // Small API: root._condensation.cfg / .setImage(src) / .rebuild() / .resetFog() / .regenDrops()
+    root._condensation = { cfg: cfg, setImage: setImage, rebuild: build, resetFog: resetFog, regenDrops: regenStatics };
+  }
+  document.querySelectorAll(".condensation").forEach(initCondensation);
+})();
+
+/* ===== DEMO PANEL SCRIPT (delete for production) ========================= */
+(function () {
+  var root = document.getElementById("cond"), api = root._condensation, cfg = api.cfg;
+  // [key, label, min, max, step, what to redo on change, container]
+  //   "fog"   = rebuild everything (resets the fog)
+  //   "drops" = regenerate the static droplets only
+  //   ""      = live
+  var defs = [
+    ["blur", "Blur", 4, 60, 1, "fog", "fogSliders"],
+    ["fogOpacity", "Fog opacity", 0, 1, 0.01, "fog", "fogSliders"],
+    ["regrow", "Fog regrow (sec, 0 = never)", 0, 30, 1, "", "fogSliders"],
+    ["brush", "Brush size", 20, 200, 1, "", "wipeSliders"],
+    ["drops", "Static droplets (per megapixel)", 0, 4000, 50, "drops", "dropSliders"],
+    ["dropSize", "Droplet size", 0.4, 3, 0.05, "drops", "dropSliders"],
+    ["drips", "Running droplets", 0, 30, 1, "", "dropSliders"],
+    ["trickle", "Running speed", 0.05, 1, 0.01, "", "dropSliders"]
+  ];
+  var timer;
+  function schedule(kind) {
+    clearTimeout(timer);
+    timer = setTimeout(kind === "fog" ? api.rebuild : api.regenDrops, 150);
+  }
+
+  defs.forEach(function (s) {
+    var row = document.createElement("div"); row.className = "row";
+    row.innerHTML = '<label>' + s[1] + ' <b></b></label><input type="range" min="' + s[2] + '" max="' + s[3] + '" step="' + s[4] + '">';
+    var input = row.querySelector("input"), out = row.querySelector("b");
+    input.value = cfg[s[0]]; out.textContent = cfg[s[0]];
+    input.addEventListener("input", function () {
+      cfg[s[0]] = +input.value; out.textContent = input.value;
+      if (s[5]) schedule(s[5]);
+    });
+    document.getElementById(s[6]).appendChild(row);
+  });
+
+  var color = document.getElementById("fogColor");
+  color.value = cfg.fogColor;
+  color.addEventListener("input", function () { cfg.fogColor = color.value; schedule("fog"); });
+
+  document.getElementById("reset").onclick = api.resetFog;
+  document.getElementById("toggle").onclick = function () {
+    var p = document.getElementById("panel"); p.classList.toggle("min");
+    this.textContent = p.classList.contains("min") ? "Show" : "Hide";
+  };
+
+  // Background image: upload, URL, drag-and-drop onto the glass, or back to default
+  var status = document.getElementById("imgStatus"), fileIn = document.getElementById("imgFile"),
+      urlIn = document.getElementById("imgUrl"), blobUrl = null;
+  status.textContent = cfg.image || "Default scene";
+  function apply(src, label) {
+    status.textContent = "Loading…";
+    api.setImage(src, function (ok) { status.textContent = ok ? label : "Couldn't load that image"; });
+  }
+  function useFile(f) {
+    if (!f || !/^image\//.test(f.type)) { status.textContent = "That isn't an image file"; return; }
+    var u = URL.createObjectURL(f);
+    apply(u, f.name);
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    blobUrl = u;
+  }
+  document.getElementById("imgPick").onclick = function () { fileIn.click(); };
+  fileIn.onchange = function () { useFile(fileIn.files[0]); fileIn.value = ""; };
+  document.getElementById("imgDefault").onclick = function () { urlIn.value = ""; apply("", "Default scene"); };
+  urlIn.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && urlIn.value.trim()) apply(urlIn.value.trim(), urlIn.value.trim());
+  });
+  root.addEventListener("dragover", function (e) { e.preventDefault(); });
+  root.addEventListener("drop", function (e) { e.preventDefault(); useFile(e.dataTransfer.files[0]); });
+
+  document.getElementById("copy").onclick = function () {
+    var attrs = {
+      "data-image": cfg.image.indexOf("blob:") === 0 ? "your-image.jpg" : cfg.image,
+      "data-brush": cfg.brush, "data-blur": cfg.blur, "data-fog-color": cfg.fogColor,
+      "data-fog-opacity": cfg.fogOpacity, "data-regrow": cfg.regrow, "data-drops": cfg.drops,
+      "data-drop-size": cfg.dropSize, "data-drips": cfg.drips, "data-trickle": cfg.trickle
+    };
+    var txt = '<div class="condensation"\n' + Object.keys(attrs).map(function (k) {
+      return '     ' + k + '="' + attrs[k] + '"';
+    }).join("\n") + '></div>';
+    var btn = this;
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(function () {
+      btn.textContent = "Copied!"; setTimeout(function () { btn.textContent = "Copy settings"; }, 1500);
+    }, function () { prompt("Copy these settings:", txt); });
+  };
+})();
+</script>
+</body>
+</html>
